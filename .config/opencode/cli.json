@@ -1,0 +1,14 @@
+{
+	"$schema": "https://opencode.ai/v2/cli.json",
+	"theme": {
+		"name": "tokyonight"
+	},
+	"keybinds": {
+		"leader": "ctrl+x",
+		"session.half.page.up": "alt+u",
+		"session.half.page.down": "alt+d",
+		"session.first": "ctrl+alt+g,home",
+		"session.last": "ctrl+g,end",
+		"input.submit": "enter,ctrl+s"
+	}
+}

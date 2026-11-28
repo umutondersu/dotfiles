@@ -1,3 +1,4 @@
+tap "docker/tap", trusted: true
 tap "fcoury/tap", trusted: true
 tap "nikitabobko/tap"
 tap "nklmilojevic/sofka"
@@ -20,12 +21,14 @@ brew "stow"
 brew "nklmilojevic/sofka/sofka", trusted: true
 # AeroSpace is an i3-like tiling window manager for macOS
 cask "nikitabobko/tap/aerospace", trusted: true
-# Desktop password and login vault
+# Open source desktop password manager with encrypted vault and autofilling
 cask "bitwarden"
 # Replacement for Docker Desktop
 cask "orbstack"
 # Administration and development platform for PostgreSQL
 cask "pgadmin4"
+# Build, run, and govern agents across the software development lifecycle
+cask "docker/tap/sbx", trusted: true
 go "github.com/onsi/ginkgo/v2/ginkgo"
 go "github.com/fatih/gomodifytags"
 go "golang.org/x/tools/gopls"
