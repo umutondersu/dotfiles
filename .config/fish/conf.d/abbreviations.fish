@@ -46,7 +46,9 @@ if type -q nvim
     abbr --add vm 'NVIM_APPNAME="nvim-min" nvim'
 end
 
-if type -q opencode
+if set -q SBX_OPENCODE_KIT; and type -q sbx; and functions -q ocx
+    abbr --add o ocx
+else if type -q opencode
     abbr --add o opencode
 end
 
