@@ -1,15 +1,17 @@
 # `ocx` — OpenCode Sandbox & MCP Orchestrator
 
-`ocx` (`~/.config/fish/functions/ocx.fish`) is a configuration-driven Fish wrapper around `sbx` that launches OpenCode inside isolated sandboxes while managing global configuration and host-bridged MCP servers from a single portable directory.
+`ocx` (`~/.config/fish/functions/ocx.fish`) is a configuration-driven Fish wrapper around `sbx` that launches OpenCode inside isolated sandboxes while managing global configuration, CLI/TUI theme settings, and host-bridged MCP servers from a single portable directory.
 
 ## Architecture
 
 1. **Global OpenCode Config (`$SBX_MCP_DIR/opencode.json`)**
    Compacted with `jq` and injected into every sandbox via `OPENCODE_CONFIG_CONTENT`—eliminating the need for per-repository `opencode.json` files.
-2. **Declarative MCP Registry (`$SBX_MCP_DIR/servers.json`)**
+2. **Global CLI & TUI Config (`$SBX_MCP_DIR/cli.json`)**
+   Synced into `/home/agent/.config/opencode/cli.json` (and seeded into `/home/agent/.local/state/opencode/kv.json` for older TUI state compatibility) whenever a sandbox is created, resumed, or started. Brand-new sandboxes initialize detached first so theme settings apply before OpenCode boots.
+3. **Declarative MCP Registry (`$SBX_MCP_DIR/servers.json`)**
    Single source of truth for MCP servers (`npm`, `docker`, and `remote`). Sensitive tokens stored in host environment variables (e.g., `$AZURE_DEVOPS_EXT_PAT`, `$JIRA_TOKEN`) are expanded dynamically at sync time without hardcoding secrets in config files or tool logic.
-3. **Host Gateway Bridge (`mcp-gateway`)**
-   MCP servers run on the host via `sbx mcp` (bypassing sandbox network and Node.js restrictions) and are exposed inside the sandbox at `[http://mcp-gateway.docker.internal/mcp](http://mcp-gateway.docker.internal/mcp)`.
+4. **Host Gateway Bridge (`mcp-gateway`)**
+   MCP servers run on the host via `sbx mcp` (bypassing sandbox network and Node.js restrictions) and are exposed inside the sandbox at `http://mcp-gateway.docker.internal/mcp`.
 
 ## Directory Layout
 
@@ -18,7 +20,8 @@ Default directory: `~/.config/sbx-mcp` (customizable via `SBX_MCP_DIR`).
 ```text
 ~/.config/sbx-mcp/
 ├── README.md       # Documentation
-├── opencode.json   # Global OpenCode settings, theme, and mcp-gateway enablement
+├── opencode.json   # Global OpenCode settings and MCP enablement
+├── cli.json        # Global OpenCode CLI/TUI settings (e.g. theme)
 └── servers.json    # Declarative MCP server definitions
 ```
 
@@ -27,9 +30,9 @@ Default directory: `~/.config/sbx-mcp` (customizable via `SBX_MCP_DIR`).
 | Variable | Required | Default | Purpose |
 | :--- | :--- | :--- | :--- |
 | `SBX_OPENCODE_KIT` | Yes | — | Sandbox image/kit passed to `sbx run` |
-| `SBX_MCP_DIR` | No | `~/.config/sbx-mcp` | Directory containing `opencode.json` and `servers.json` |
+| `SBX_MCP_DIR` | No | `~/.config/sbx-mcp` | Directory containing `opencode.json`, `cli.json`, and `servers.json` |
 | `AZURE_DEVOPS_EXT_PAT` | For ADO MCP | — | Expanded into `ADO_MCP_AUTH_TOKEN` during `ocx mcp-sync` |
-| `JIRA_URL` | For Jira MCP | — | Internal Jira base URL (e.g., `[https://jira.schwarz](https://jira.schwarz)`) |
+| `JIRA_URL` | For Jira MCP | — | Internal Jira base URL (e.g., `https://jira.schwarz`) |
 | `JIRA_TOKEN` | For Jira MCP | — | Expanded into `JIRA_PERSONAL_TOKEN` during `ocx mcp-sync` |
 
 ## Commands
@@ -38,7 +41,7 @@ Default directory: `~/.config/sbx-mcp` (customizable via `SBX_MCP_DIR`).
 
 | Command | Description |
 | :--- | :--- |
-| `ocx` | Resume the sandbox matching the current or parent directory, or create a new one with `--static-mcp` pre-attached |
+| `ocx` | Resume the sandbox matching the current or parent directory, or create a new one with `--static-mcp` pre-attached and `cli.json` synced before launch |
 | `ocx --prompt "<prompt>"` | Launch OpenCode TUI with an initial prompt |
 | `ocx [opencode-args...]` | Forward flags or subcommands directly to `opencode` (e.g., `ocx -c`, `ocx models`) |
 | `ocx run <prompt...>` | Run a one-off headless prompt inside the sandbox without opening the TUI |
@@ -68,18 +71,34 @@ Default directory: `~/.config/sbx-mcp` (customizable via `SBX_MCP_DIR`).
 
 ### `opencode.json`
 
-Defines global OpenCode preferences and enables the `sbx` host gateway:
+Defines global OpenCode preferences and enables MCP servers over the `sbx` host gateway or built-in enterprise endpoints:
 
 ```json
 {
-  "$schema": "https://opencode.ai/config.json",
-  "theme": "tokyonight",
+  "$schema": "[https://opencode.ai/config.json](https://opencode.ai/config.json)",
   "mcp": {
     "mcp-gateway": {
-      "type": "remote",
-      "url": "http://mcp-gateway.docker.internal/mcp",
+      "enabled": true
+    },
+    "Onyx": {
+      "enabled": true
+    },
+    "Principles": {
       "enabled": true
     }
+  }
+}
+```
+
+### `cli.json`
+
+Defines terminal client settings (such as theme) synced automatically into `~/.config/opencode/cli.json` inside every sandbox:
+
+```json
+{
+  "theme": {
+    "name": "tokyonight",
+    "mode": "system"
   }
 }
 ```
@@ -89,6 +108,7 @@ Defines global OpenCode preferences and enables the `sbx` host gateway:
 Supports three declarative server types:
 
 * **`npm`** — Executes inside an ephemeral `node:22-alpine` container backed by the `sbx-npm-cache` Docker volume (no host Node.js installation required):
+
   ```json
   "azure-devops": {
     "type": "npm",
@@ -101,6 +121,7 @@ Supports three declarative server types:
   ```
 
 * **`docker`** — Runs a prebuilt MCP container image:
+
   ```json
   "jira": {
     "type": "docker",
@@ -113,10 +134,11 @@ Supports three declarative server types:
   ```
 
 * **`remote`** — Registers a hosted HTTP/SSE MCP server (preserves OAuth tokens across syncs unless `--force` is passed):
+
   ```json
   "example-remote": {
     "type": "remote",
-    "url": "https://example.com/mcp",
+    "url": "[https://example.com/mcp](https://example.com/mcp)",
     "enabled": false
   }
   ```
@@ -128,4 +150,4 @@ Set `"enabled": false` on any entry to temporarily disable and unload it on the 
 * **Start working in a repository:** Run `ocx` inside the repo directory.
 * **Add, edit, or disable an MCP server:** Update `$SBX_MCP_DIR/servers.json`, then run `ocx mcp-sync`.
 * **Rotate an expired PAT:** Update the token variable in `~/.config/fish/config.fish` (or current shell), then run `ocx mcp-sync`.
-* **Update OpenCode theme or settings:** Edit `$SBX_MCP_DIR/opencode.json`; changes take effect on the next `ocx` launch.
+* **Update OpenCode core settings or enabled MCPs:** Edit `$SBX_MCP_DIR/opencode.json`; changes take effect on the next `ocx` launch. * **Update OpenCode TUI theme or client settings:** Edit `$SBX_MCP_DIR/cli.json`; changes sync automatically on the next `ocx` launch.

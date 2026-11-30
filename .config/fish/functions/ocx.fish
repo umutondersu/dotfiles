@@ -28,6 +28,27 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
+    # Helper to sync $SBX_MCP_DIR/cli.json into ~/.config/opencode/cli.json (and kv.json fallback) inside a sandbox
+    function __sbx_sync_cli_config --argument-names target
+        if test -z "$target"
+            return 0
+        end
+        set -l cli_cfg (__sbx_mcp_dir)"/cli.json"
+        if test -f "$cli_cfg"; and type -q jq
+            set -l compacted (jq -c . "$cli_cfg" 2>/dev/null)
+            set -l theme_name (jq -r '.theme.name // .theme // empty' "$cli_cfg" 2>/dev/null)
+            if test -n "$compacted"
+                sbx exec "$target" sh -c '
+                    mkdir -p ~/.config/opencode ~/.local/state/opencode
+                    printf "%s\n" "$1" > ~/.config/opencode/cli.json
+                    if [ -n "$2" ] && [ ! -f ~/.local/state/opencode/kv.json ]; then
+                        printf "{\"theme\":\"%s\"}\n" "$2" > ~/.local/state/opencode/kv.json
+                    fi
+                ' _ "$compacted" "$theme_name" </dev/null >/dev/null 2>&1
+            end
+        end
+    end
+
     # Helper to collect extra sbx run flags
     function __sbx_run_env_flags
         set -l cfg_json (__sbx_opencode_config_content)
@@ -153,7 +174,32 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             set -l env_flags (__sbx_run_env_flags)
             sbx run --detach $env_flags --name $target >/dev/null 2>&1
         end
+        __sbx_sync_cli_config "$target"
         echo $target
+    end
+
+    # Helper to create a brand-new sandbox detached (without opening agent session), sync cli.json, and attach TUI
+    function __create_and_run_sbx
+        set -l env_flags (__sbx_run_env_flags)
+        set -l mcp_flags (__sbx_static_mcp_flags)
+
+        sbx run --detach $env_flags $mcp_flags "$SBX_OPENCODE_KIT" >/dev/null
+        set -l new_sbx (__find_parent_sbx)
+
+        if test -n "$new_sbx"
+            __sbx_sync_cli_config "$new_sbx"
+            if test (count $argv) -gt 0
+                sbx run --name $new_sbx $env_flags -- $argv
+            else
+                sbx run --name $new_sbx $env_flags
+            end
+        else
+            if test (count $argv) -gt 0
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT" -- $argv
+            else
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT"
+            end
+        end
     end
 
     # Helper to run matching parent sandbox TUI or create a new one
@@ -163,18 +209,14 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         if test -n "$parent_sbx"
             echo "Resuming existing sandbox: $parent_sbx" >&2
+            __sbx_sync_cli_config "$parent_sbx"
             if test (count $argv) -gt 0
                 sbx run --name $parent_sbx $env_flags -- $argv
             else
                 sbx run --name $parent_sbx $env_flags
             end
         else
-            set -l mcp_flags (__sbx_static_mcp_flags)
-            if test (count $argv) -gt 0
-                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT" -- $argv
-            else
-                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT"
-            end
+            __create_and_run_sbx $argv
         end
     end
 
@@ -199,11 +241,13 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "  ocx ls, list                 List all sbx sandboxes"
             echo "  ocx stop [name]              Stop a sandbox (or all running sandboxes if omitted)"
             echo "  ocx rm [name]                Stop and remove a sandbox (picker if omitted)"
+            echo "  ocx docs                     Render README.md from config directory"
             echo ""
             echo "Environment & Configuration:"
             echo "  SBX_OPENCODE_KIT             Required env var passed to 'sbx run'"
             echo "  SBX_MCP_DIR                  Config directory (current: $mcp_dir)"
             echo "  $mcp_dir/opencode.json       Global OpenCode config injected into sandboxes"
+            echo "  $mcp_dir/cli.json            Global OpenCode CLI/TUI config synced into sandboxes"
             echo "  $mcp_dir/servers.json        Declarative MCP server definitions"
 
         case --
@@ -212,21 +256,16 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         case new
             __check_sbx; or return 1
-            set -l env_flags (__sbx_run_env_flags)
-            set -l mcp_flags (__sbx_static_mcp_flags)
-            if test (count $argv) -gt 1
-                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT" -- $argv[2..-1]
-            else
-                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT"
-            end
+            __create_and_run_sbx $argv[2..-1]
 
         case resume
             set -l target "$argv[2]"
             set -l env_flags (__sbx_run_env_flags)
             if test -z "$target"
                 set target (__pick_sbx); or return $status
-                sbx run --name $target $env_flags
-            else if test (count $argv) -gt 2
+            end
+            __sbx_sync_cli_config "$target"
+            if test (count $argv) -gt 2
                 sbx run --name $target $env_flags -- $argv[3..-1]
             else
                 sbx run --name $target $env_flags
@@ -361,6 +400,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 set -l env_flags (__sbx_run_env_flags)
                 sbx run --detach $env_flags --name $target >/dev/null 2>&1
             end
+            __sbx_sync_cli_config "$target"
             set -l env_prefix (__sbx_exec_env_prefix)
             sbx exec -it $target $env_prefix sh
 
@@ -389,6 +429,21 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         case ls list
             sbx ls
+
+        case docs doc
+            set -l readme (__sbx_mcp_dir)"/README.md"
+            if test -f "$readme"
+                if type -q glow
+                    glow "$readme"
+                else if type -q bat
+                    bat "$readme"
+                else
+                    cat "$readme"
+                end
+            else
+                echo "No README.md found at $readme" >&2
+                return 1
+            end
 
         case '*'
             __check_sbx; or return 1
