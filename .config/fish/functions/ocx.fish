@@ -11,18 +11,53 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to collect extra sbx run flags (uses --env=KEY so sbx never treats KEY as a workspace path)
+    # Helper to read compacted global OpenCode config JSON from ~/.config/sbx-mcp/opencode.json
+    function __sbx_opencode_config_content
+        set -l global_cfg "$HOME/.config/sbx-mcp/opencode.json"
+        if test -f "$global_cfg"; and type -q jq
+            jq -c . "$global_cfg" 2>/dev/null
+        end
+    end
+
+    # Helper to collect extra sbx run flags
     function __sbx_run_env_flags
-        if set -q AZURE_DEVOPS_EXT_PAT; and test -n "$AZURE_DEVOPS_EXT_PAT"
-            echo "--env=AZURE_DEVOPS_EXT_PAT"
+        set -l cfg_json (__sbx_opencode_config_content)
+        if test -n "$cfg_json"
+            echo "--env=OPENCODE_CONFIG_CONTENT=$cfg_json"
+        end
+    end
+
+    # Helper to read enabled MCP server names from ~/.config/sbx-mcp/servers.json
+    function __sbx_desired_mcps
+        set -l cfg "$HOME/.config/sbx-mcp/servers.json"
+        if test -f "$cfg"; and type -q jq
+            jq -r 'to_entries[] | select(.value.enabled != false) | .key' "$cfg"
+        end
+    end
+
+    # Helper to emit --static-mcp=... flags when creating a brand-new sandbox
+    function __sbx_static_mcp_flags
+        set -l desired (__sbx_desired_mcps)
+        if test (count $desired) -gt 0
+            set -l registered (sbx mcp ls 2>/dev/null | awk '$1 != "" && $1 != "MCP" && $1 != "No" {print $1}')
+            set -l ready
+            for m in $desired
+                if contains -- "$m" $registered
+                    set -a ready "$m"
+                end
+            end
+            if test (count $ready) -gt 0
+                echo "--static-mcp="(string join ',' -- $ready)
+            end
         end
     end
 
     # Helper to prefix commands inside sbx exec with host env vars
     function __sbx_exec_env_prefix
-        if set -q AZURE_DEVOPS_EXT_PAT; and test -n "$AZURE_DEVOPS_EXT_PAT"
+        set -l cfg_json (__sbx_opencode_config_content)
+        if test -n "$cfg_json"
             echo env
-            echo "AZURE_DEVOPS_EXT_PAT=$AZURE_DEVOPS_EXT_PAT"
+            echo "OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
     end
 
@@ -125,10 +160,11 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 sbx run --name $parent_sbx $env_flags
             end
         else
+            set -l mcp_flags (__sbx_static_mcp_flags)
             if test (count $argv) -gt 0
-                sbx run $env_flags "$SBX_OPENCODE_KIT" -- $argv
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT" -- $argv
             else
-                sbx run $env_flags "$SBX_OPENCODE_KIT"
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT"
             end
         end
     end
@@ -144,19 +180,21 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "  ocx run <prompt | flags...>  Run a one-off headless prompt without launching TUI"
             echo "  ocx -- <args...>             Force passing args to opencode (escape hatch)"
             echo ""
-            echo "Sandbox Management (sbx lifecycle):"
+            echo "Sandbox & MCP Management (sbx lifecycle):"
             echo "  ocx new [opencode-args...]   Force creating a new sandbox for current dir"
             echo "  ocx resume [name] [args...]  Resume an existing sandbox (picker if omitted)"
             echo "  ocx shell [name]             Open an interactive shell inside a sandbox"
             echo "  ocx exec <cmd...>            Run a raw CLI command inside the sandbox"
+            echo "  ocx mcp-sync [sandbox]       Sync ~/.config/sbx-mcp/servers.json to host & sandbox"
             echo "  ocx ls, list                 List all sbx sandboxes"
             echo "  ocx stop [name]              Stop a sandbox (or all running sandboxes if omitted)"
             echo "  ocx rm [name]                Stop and remove a sandbox (picker if omitted)"
             echo ""
             echo "Other:"
-            echo "  ocx -h, --help               Show this help message"
-            echo "  SBX_OPENCODE_KIT             Required env var passed to 'sbx run'"
-            echo "  AZURE_DEVOPS_EXT_PAT         Forwarded automatically into sandboxes if set"
+            echo "  ocx -h, --help                     Show this help message"
+            echo "  SBX_OPENCODE_KIT                   Required env var passed to 'sbx run'"
+            echo "  ~/.config/sbx-mcp/opencode.json    Global OpenCode config injected into sandboxes"
+            echo "  ~/.config/sbx-mcp/servers.json     Declarative MCP server definitions"
 
         case --
             __check_sbx; or return 1
@@ -165,10 +203,11 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         case new
             __check_sbx; or return 1
             set -l env_flags (__sbx_run_env_flags)
+            set -l mcp_flags (__sbx_static_mcp_flags)
             if test (count $argv) -gt 1
-                sbx run $env_flags "$SBX_OPENCODE_KIT" -- $argv[2..-1]
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT" -- $argv[2..-1]
             else
-                sbx run $env_flags "$SBX_OPENCODE_KIT"
+                sbx run $env_flags $mcp_flags "$SBX_OPENCODE_KIT"
             end
 
         case resume
@@ -202,6 +241,96 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             set -l target (__ensure_running_sbx); or return $status
             set -l env_prefix (__sbx_exec_env_prefix)
             sbx exec -it $target $env_prefix $argv[2..-1]
+
+        case mcp-sync
+            if not type -q sbx; or not sbx ls >/dev/null 2>&1
+                echo "Error: sbx is not installed or daemon is not running." >&2
+                return 1
+            end
+            if not type -q jq
+                echo "Error: jq is required for 'ocx mcp-sync'." >&2
+                return 1
+            end
+
+            set -l cfg "$HOME/.config/sbx-mcp/servers.json"
+            if not test -f "$cfg"
+                echo "Error: Missing $cfg" >&2
+                return 1
+            end
+
+            set -l target (__find_parent_sbx)
+            if test -z "$target"; and test -n "$argv[2]"
+                set target "$argv[2]"
+            end
+
+            set -l desired (__sbx_desired_mcps)
+
+            # 1. Remove any registered MCPs not enabled in servers.json
+            for existing in (sbx mcp ls </dev/null 2>/dev/null | awk 'NR > 1 && $1 != "" && $1 !~ /^(NAME|MCP|No)$/ {print $1}')
+                if not contains -- "$existing" $desired
+                    echo "Removing MCP: $existing"
+                    if test -n "$target"
+                        sbx mcp unload "$existing" --sandbox "$target" </dev/null >/dev/null 2>&1
+                    end
+                    sbx mcp rm "$existing" </dev/null >/dev/null 2>&1
+                end
+            end
+
+            # 2. Register and load each enabled MCP
+            for name in $desired
+                set -l type (jq -r --arg k "$name" '.[$k].type' "$cfg")
+                echo "Syncing MCP: $name ($type)..."
+
+                if test "$type" = remote
+                    set -l url (jq -r --arg k "$name" '.[$k].url' "$cfg")
+                    if test -n "$target"
+                        sbx mcp unload "$name" --sandbox "$target" </dev/null >/dev/null 2>&1
+                    end
+                    sbx mcp rm "$name" </dev/null >/dev/null 2>&1
+                    sbx mcp add "$name" --url "$url" </dev/null
+
+                else if test "$type" = npm -o "$type" = docker
+                    set -l docker_args run -i --rm
+
+                    if test "$type" = npm
+                        set -a docker_args -v "sbx-npm-cache:/root/.npm"
+                    end
+
+                    # Expand env vars (e.g. $AZURE_DEVOPS_EXT_PAT) from current Fish shell
+                    for kv in (jq -r --arg k "$name" '.[$k].env // {} | to_entries[] | "\(.key)=\(.value)"' "$cfg")
+                        set -l parts (string split -m 1 '=' -- "$kv")
+                        set -l val $parts[2]
+                        if string match -q '$*' -- "$val"
+                            set -l varname (string sub -s 2 -- "$val")
+                            set val $$varname
+                        end
+                        set -a docker_args -e "$parts[1]=$val"
+                    end
+
+                    if test "$type" = npm
+                        set -l pkg (jq -r --arg k "$name" '.[$k].package' "$cfg")
+                        set -a docker_args "node:22-alpine" npx -y "$pkg"
+                    else
+                        set -l image (jq -r --arg k "$name" '.[$k].image' "$cfg")
+                        set -a docker_args "$image"
+                    end
+
+                    for a in (jq -r --arg k "$name" '.[$k].args // [] | .[]' "$cfg")
+                        set -a docker_args "$a"
+                    end
+
+                    set -l joined_args (string join ',' -- $docker_args)
+                    if test -n "$target"
+                        sbx mcp unload "$name" --sandbox "$target" </dev/null >/dev/null 2>&1
+                    end
+                    sbx mcp rm "$name" </dev/null >/dev/null 2>&1
+                    sbx mcp add "$name" --command docker --args "$joined_args" </dev/null
+                end
+
+                if test -n "$target"
+                    sbx mcp load "$name" --sandbox "$target" </dev/null
+                end
+            end
 
         case shell
             set -l target "$argv[2]"
@@ -248,3 +377,4 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             __run_smart $argv
     end
 end
+
