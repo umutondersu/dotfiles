@@ -1,21 +1,29 @@
 {
-  "azure-devops": {
-    "type": "npm",
-    "package": "@azure-devops/mcp",
-    "env": {
-      "ADO_MCP_AUTH_TOKEN": "$AZURE_DEVOPS_EXT_PAT"
-    },
-    "args": ["schwarzit-wiking", "--authentication", "envvar"]
-  },
-  "postgres": {
-    "type": "docker",
-    "image": "mcp/postgres",
-    "args": ["postgresql://localhost:5432/mydb"],
-    "enabled": false
-  },
-  "notion": {
-    "type": "remote",
-    "url": "https://mcp.notion.com/mcp",
-    "enabled": false
-  }
+	"azure-devops": {
+		"type": "npm",
+		"package": "@azure-devops/mcp",
+		"env": {
+			"ADO_MCP_AUTH_TOKEN": "$AZURE_DEVOPS_EXT_PAT"
+		},
+		"args": ["schwarzit-wiking", "--authentication", "envvar"]
+	},
+	"jira": {
+		"type": "docker",
+		"image": "ghcr.io/sooperset/mcp-atlassian:latest",
+		"env": {
+			"JIRA_URL": "$JIRA_URL",
+			"JIRA_PERSONAL_TOKEN": "$JIRA_TOKEN"
+		}
+	},
+	"postgres": {
+		"type": "docker",
+		"image": "mcp/postgres",
+		"args": ["postgresql://localhost:5432/mydb"],
+		"enabled": false
+	},
+	"notion": {
+		"type": "remote",
+		"url": "https://mcp.notion.com/mcp",
+		"enabled": false
+	}
 }
