@@ -11,9 +11,18 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to read compacted global OpenCode config JSON from ~/.config/sbx-mcp/opencode.json
+    # Helper to resolve the sbx-mcp config directory (defaults to ~/.config/sbx-mcp)
+    function __sbx_mcp_dir
+        if set -q SBX_MCP_DIR; and test -n "$SBX_MCP_DIR"
+            string replace -r '/+$' '' -- "$SBX_MCP_DIR"
+        else
+            echo "$HOME/.config/sbx-mcp"
+        end
+    end
+
+    # Helper to read compacted global OpenCode config JSON from $SBX_MCP_DIR/opencode.json
     function __sbx_opencode_config_content
-        set -l global_cfg "$HOME/.config/sbx-mcp/opencode.json"
+        set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
         if test -f "$global_cfg"; and type -q jq
             jq -c . "$global_cfg" 2>/dev/null
         end
@@ -27,9 +36,9 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to read enabled MCP server names from ~/.config/sbx-mcp/servers.json
+    # Helper to read enabled MCP server names from $SBX_MCP_DIR/servers.json
     function __sbx_desired_mcps
-        set -l cfg "$HOME/.config/sbx-mcp/servers.json"
+        set -l cfg (__sbx_mcp_dir)"/servers.json"
         if test -f "$cfg"; and type -q jq
             jq -r 'to_entries[] | select(.value.enabled != false) | .key' "$cfg"
         end
@@ -39,7 +48,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     function __sbx_static_mcp_flags
         set -l desired (__sbx_desired_mcps)
         if test (count $desired) -gt 0
-            set -l registered (sbx mcp ls 2>/dev/null | awk '$1 != "" && $1 != "MCP" && $1 != "No" {print $1}')
+            set -l registered (sbx mcp ls </dev/null 2>/dev/null | awk 'NR > 1 && $1 != "" && $1 !~ /^(NAME|MCP|No)$/ {print $1}')
             set -l ready
             for m in $desired
                 if contains -- "$m" $registered
@@ -171,6 +180,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
     switch "$argv[1]"
         case -h --help help
+            set -l mcp_dir (__sbx_mcp_dir)
             echo "ocx — Smart launcher and manager for sbx OpenCode sandboxes"
             echo ""
             echo "OpenCode (runs inside current/parent sandbox, or creates one):"
@@ -185,16 +195,16 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "  ocx resume [name] [args...]  Resume an existing sandbox (picker if omitted)"
             echo "  ocx shell [name]             Open an interactive shell inside a sandbox"
             echo "  ocx exec <cmd...>            Run a raw CLI command inside the sandbox"
-            echo "  ocx mcp-sync [sandbox]       Sync ~/.config/sbx-mcp/servers.json to host & sandbox"
+            echo "  ocx mcp-sync [--force] [sbx] Sync servers.json to host & sandbox"
             echo "  ocx ls, list                 List all sbx sandboxes"
             echo "  ocx stop [name]              Stop a sandbox (or all running sandboxes if omitted)"
             echo "  ocx rm [name]                Stop and remove a sandbox (picker if omitted)"
             echo ""
-            echo "Other:"
-            echo "  ocx -h, --help                     Show this help message"
-            echo "  SBX_OPENCODE_KIT                   Required env var passed to 'sbx run'"
-            echo "  ~/.config/sbx-mcp/opencode.json    Global OpenCode config injected into sandboxes"
-            echo "  ~/.config/sbx-mcp/servers.json     Declarative MCP server definitions"
+            echo "Environment & Configuration:"
+            echo "  SBX_OPENCODE_KIT             Required env var passed to 'sbx run'"
+            echo "  SBX_MCP_DIR                  Config directory (current: $mcp_dir)"
+            echo "  $mcp_dir/opencode.json       Global OpenCode config injected into sandboxes"
+            echo "  $mcp_dir/servers.json        Declarative MCP server definitions"
 
         case --
             __check_sbx; or return 1
@@ -252,15 +262,20 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 return 1
             end
 
-            set -l cfg "$HOME/.config/sbx-mcp/servers.json"
+            set -l cfg (__sbx_mcp_dir)"/servers.json"
             if not test -f "$cfg"
                 echo "Error: Missing $cfg" >&2
                 return 1
             end
 
+            set -l force 0
             set -l target (__find_parent_sbx)
-            if test -z "$target"; and test -n "$argv[2]"
-                set target "$argv[2]"
+            for arg in $argv[2..-1]
+                if test "$arg" = --force
+                    set force 1
+                else if test -z "$target"
+                    set target "$arg"
+                end
             end
 
             set -l desired (__sbx_desired_mcps)
@@ -283,11 +298,14 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
                 if test "$type" = remote
                     set -l url (jq -r --arg k "$name" '.[$k].url' "$cfg")
-                    if test -n "$target"
-                        sbx mcp unload "$name" --sandbox "$target" </dev/null >/dev/null 2>&1
+                    set -l already_added (sbx mcp ls </dev/null 2>/dev/null | awk -v n="$name" '$1 == n {print $1}')
+                    if test -z "$already_added"; or test $force -eq 1
+                        if test -n "$target"
+                            sbx mcp unload "$name" --sandbox "$target" </dev/null >/dev/null 2>&1
+                        end
+                        sbx mcp rm "$name" </dev/null >/dev/null 2>&1
+                        sbx mcp add "$name" --url "$url"
                     end
-                    sbx mcp rm "$name" </dev/null >/dev/null 2>&1
-                    sbx mcp add "$name" --url "$url" </dev/null
 
                 else if test "$type" = npm -o "$type" = docker
                     set -l docker_args run -i --rm
@@ -377,4 +395,3 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             __run_smart $argv
     end
 end
-
