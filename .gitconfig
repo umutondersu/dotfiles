@@ -15,6 +15,7 @@
 	wtr = "!f() { git worktree remove \"../$1\"; }; f"
 	wtl = "!f() { git worktree list; }; f"
 	nb = "!f() { branch=\"$1\"; base=\"${2:-develop}\"; git fetch origin \"$base\" && git switch -c \"$branch\" --no-track \"origin/$base\"; }; f"
+	assumed = !git ls-files -v | grep \"^[[:lower:]]\" | cut -c 3-
 [push]
 	autoSetupRemote = true
 [credential "https://dev.azure.com"]
