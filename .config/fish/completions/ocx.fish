@@ -1,109 +1,152 @@
-# Disable default file completions on ocx itself
+# ~/.config/fish/completions/ocx.fish
+
+function __fish_ocx_subcommands
+    printf "%s\n" add-dir new resume shell exec mcp-sync ls list stop rm docs doc run help
+end
+
+function __fish_ocx_needs_subcommand
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    set -l skip 0
+    for arg in $cmd
+        if test $skip -eq 1
+            set skip 0
+            continue
+        end
+        switch "$arg"
+            case --
+                return 1
+            case -w --workspace -m --model -s --session --prompt --agent --log-level
+                set skip 1
+            case '-*'
+                continue
+            case '*'
+                if contains -- "$arg" (__fish_ocx_subcommands)
+                    return 1
+                end
+        end
+    end
+    return 0
+end
+
+function __fish_ocx_using_subcommand
+    set -l cmd (commandline -opc)
+    set -e cmd[1]
+    set -l skip 0
+    for arg in $cmd
+        if test $skip -eq 1
+            set skip 0
+            continue
+        end
+        switch "$arg"
+            case --
+                return 1
+            case -w --workspace -m --model -s --session --prompt --agent --log-level
+                set skip 1
+            case '-*'
+                continue
+            case '*'
+                if contains -- "$arg" (__fish_ocx_subcommands)
+                    contains -- "$arg" $argv
+                    return $status
+                end
+                return 1
+        end
+    end
+    return 1
+end
+
+# List all sandboxes with status + workspace descriptions
+function __fish_ocx_sandboxes
+    if not type -q sbx
+        return
+    end
+    sbx ls 2>/dev/null | awk '
+        $1 != "" && $1 != "SANDBOX" {
+            ws = $(NF-1)
+            for (i = 2; i <= NF; i++) {
+                if ($i ~ /^(~\/|\/)/) {
+                    ws = $i
+                    break
+                }
+            }
+            sub(/,+$/, "", ws)
+            printf "%s\t%s · %s\n", $1, $4, ws
+        }
+    '
+end
+
+# List only running sandboxes (for 'ocx stop')
+function __fish_ocx_running_sandboxes
+    if not type -q sbx
+        return
+    end
+    sbx ls 2>/dev/null | awk '
+        $1 != "" && $1 != "SANDBOX" && $4 == "running" {
+            printf "%s\trunning · %s\n", $1, $(NF-1)
+        }
+    '
+end
+
+# Complete directories as well as :ro / :rw mount suffixes when a trailing colon is typed
+function __fish_ocx_ws_dirs
+    set -l tok (commandline -ct)
+    if string match -qr '^.+:(r|ro|rw)?$' -- "$tok"
+        set -l base (string replace -r ':(r|ro|rw)?$' '' -- "$tok")
+        printf "%s:ro\tRead-only workspace mount\n" "$base"
+        printf "%s:rw\tRead-write workspace mount\n" "$base"
+    else
+        __fish_complete_directories "$tok" "Workspace directory"
+    end
+end
+
+# Disable default file completions unless explicitly requested
 complete -c ocx -f
 
-# Helper functions for dynamic completion
-function __ocx_sandboxes
-    if type -q sbx
-        sbx ls 2>/dev/null | awk '$1 != "" && $1 != "SANDBOX" {printf "%s\t%s (%s)\n", $1, $4, $(NF-1)}'
-    end
-end
+# --- Top-level ocx subcommands ---
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'add-dir'  -d 'Add directory mount(s) to current sandbox (preserves chats)'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'new'      -d 'Force creating a clean sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'resume'   -d 'Resume an existing sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'shell'    -d 'Open an interactive sh shell inside a sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'exec'     -d 'Run a raw CLI command inside the sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'run'      -d 'Run a one-off headless OpenCode prompt'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'mcp-sync' -d 'Sync servers.json to host and sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'ls'       -d 'List all sbx sandboxes'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'list'     -d 'List all sbx sandboxes'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'stop'     -d 'Stop a sandbox (or all running if omitted)'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'rm'       -d 'Stop and remove a sandbox'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'docs'     -d 'Render README.md from config directory'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -a 'help'     -d 'Show ocx usage help'
 
-function __ocx_running_sandboxes
-    if type -q sbx
-        sbx ls 2>/dev/null | awk '$1 != "" && $1 != "SANDBOX" && $4 == "running" {printf "%s\t%s\n", $1, $(NF-1)}'
-    end
-end
+# --- Workspace mount flags (-w / --workspace) on default launch and 'ocx new' ---
+complete -c ocx -n '__fish_ocx_needs_subcommand; or __fish_ocx_using_subcommand new' \
+    -s w -l workspace -x -a '(__fish_ocx_ws_dirs)' -d 'Mount extra workspace directory[:ro]'
 
-function __ocx_needs_command
-    set -l tokens (commandline -pxc)
-    test (count $tokens) -eq 1
-end
+# --- Positional directory completions for 'ocx add-dir' ---
+complete -c ocx -n '__fish_ocx_using_subcommand add-dir' \
+    -x -a '(__fish_ocx_ws_dirs)'
 
-# Match top-level opencode TUI flags, `ocx new ...`, and `ocx -- ...`
-function __ocx_opencode_tui_args
-    set -l tokens (commandline -pxc)
-    set -l cur (commandline -ct)
-    set -l subcommands new resume run exec shell ls list stop rm help
+# --- Common OpenCode flags forwarded on default launch, 'new', 'resume', and 'add-dir' ---
+set -l __ocx_tui_cond '__fish_ocx_needs_subcommand; or __fish_ocx_using_subcommand new resume add-dir'
+complete -c ocx -n "$__ocx_tui_cond" -s c -l continue  -d 'Continue the last OpenCode session'
+complete -c ocx -n "$__ocx_tui_cond" -s s -l session   -x -d 'Session ID to continue'
+complete -c ocx -n "$__ocx_tui_cond" -l fork           -d 'Fork session when continuing'
+complete -c ocx -n "$__ocx_tui_cond" -s m -l model     -x -d 'Model to use (provider/model)'
+complete -c ocx -n "$__ocx_tui_cond" -l prompt         -x -d 'Initial prompt to run in TUI'
+complete -c ocx -n "$__ocx_tui_cond" -l agent          -x -d 'OpenCode agent to use'
+complete -c ocx -n "$__ocx_tui_cond" -l log-level      -x -a 'DEBUG INFO WARN ERROR' -d 'OpenCode log level'
+complete -c ocx -n '__fish_ocx_needs_subcommand' -s h -l help -d 'Show ocx help'
 
-    if test (count $tokens) -eq 1
-        # Only delegate on the first arg when typing a flag (keeps `ocx <Tab>` clean)
-        if string match -q -- '-*' "$cur"; and test "$cur" != -h -a "$cur" != --help
-            return 0
-        end
-        return 1
-    end
+# --- Sandbox name completions for lifecycle commands ---
+complete -c ocx -n '__fish_ocx_using_subcommand resume shell rm' \
+    -x -a '(__fish_ocx_sandboxes)'
 
-    if test "$tokens[2]" = -- -o "$tokens[2]" = new
-        if test (count $tokens) -gt 2
-            string join ' ' -- $tokens[3..-1]
-        end
-        return 0
-    end
+complete -c ocx -n '__fish_ocx_using_subcommand stop' \
+    -x -a '(__fish_ocx_running_sandboxes)'
 
-    if not contains -- $tokens[2] $subcommands -h --help
-        string join ' ' -- $tokens[2..-1]
-        return 0
-    end
+# --- 'ocx mcp-sync' flags and optional target sandbox ---
+complete -c ocx -n '__fish_ocx_using_subcommand mcp-sync' -s f -l force -d 'Re-register remote MCPs and re-trigger OAuth'
+complete -c ocx -n '__fish_ocx_using_subcommand mcp-sync' -x -a '(__fish_ocx_sandboxes)'
 
-    return 1
-end
-
-function __ocx_completing_opencode_tui
-    __ocx_opencode_tui_args >/dev/null
-end
-
-# Match `ocx run ...`
-function __ocx_opencode_run_args
-    set -l tokens (commandline -pxc)
-    if test (count $tokens) -ge 2 -a "$tokens[2]" = run
-        if test (count $tokens) -gt 2
-            string join ' ' -- $tokens[3..-1]
-        end
-        return 0
-    end
-    return 1
-end
-
-function __ocx_completing_opencode_run
-    __ocx_opencode_run_args >/dev/null
-end
-
-# Subcommands & help (suggested as the first argument)
-complete -c ocx -f -n __ocx_needs_command -s h -l help -d "Show ocx help message"
-complete -c ocx -f -n __ocx_needs_command -a new -d "Force creating a new sandbox for current dir"
-complete -c ocx -f -n __ocx_needs_command -a resume -d "Resume an existing sandbox"
-complete -c ocx -f -n __ocx_needs_command -a run -d "Run a headless opencode prompt without TUI"
-complete -c ocx -f -n __ocx_needs_command -a exec -d "Run a one-off CLI command inside the sandbox"
-complete -c ocx -f -n __ocx_needs_command -a shell -d "Open an interactive shell inside a sandbox"
-complete -c ocx -f -n __ocx_needs_command -a ls -d "List all sbx sandboxes"
-complete -c ocx -f -n __ocx_needs_command -a list -d "List all sbx sandboxes"
-complete -c ocx -f -n __ocx_needs_command -a stop -d "Stop running sandbox(es)"
-complete -c ocx -f -n __ocx_needs_command -a rm -d "Stop and remove a sandbox"
-
-# Sandbox name completions for resume, shell, and rm
-complete -c ocx -f -n "__fish_seen_subcommand_from resume shell rm" -a "(__ocx_sandboxes)"
-
-# Running sandbox name completions for stop
-complete -c ocx -f -n "__fish_seen_subcommand_from stop" -a "(__ocx_running_sandboxes)"
-
-# Delegate completions for TUI flags, `ocx new`, and `ocx --` to `opencode`
-complete -c ocx -f -n __ocx_completing_opencode_tui -a "(
-    set -l prefix (__ocx_opencode_tui_args)
-    set -l cur (commandline -ct)
-    if test -n \"\$prefix\"
-        complete -C \"opencode \$prefix \$cur\"
-    else
-        complete -C \"opencode \$cur\"
-    end
-)"
-
-# Delegate completions for `ocx run` to `opencode run`
-complete -c ocx -f -n __ocx_completing_opencode_run -a "(
-    set -l prefix (__ocx_opencode_run_args)
-    set -l cur (commandline -ct)
-    if test -n \"\$prefix\"
-        complete -C \"opencode run \$prefix \$cur\"
-    else
-        complete -C \"opencode run \$cur\"
-    end
-)"
+# --- 'ocx exec' command & argument passthrough ---
+complete -c ocx -n '__fish_ocx_using_subcommand exec' -a '(__fish_complete_subcommand --fcs-skip=2)'
