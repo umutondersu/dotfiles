@@ -1,5 +1,5 @@
 function ocx --description "Smart launcher and manager for sbx OpenCode sandboxes"
-    # Helper to verify sbx daemon and kit configuration
+    # Helper to verify sbx daemon, host settings, and kit configuration
     function __check_sbx
         if not type -q sbx; or not sbx ls >/dev/null 2>&1
             echo "Error: sbx is not installed or daemon is not running." >&2
@@ -8,6 +8,9 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         if test -z "$SBX_OPENCODE_KIT"
             echo "Error: SBX_OPENCODE_KIT is not set." >&2
             return 1
+        end
+        if test (sbx settings get clipboard.textCopy 2>/dev/null) != true
+            sbx settings set clipboard.textCopy true >/dev/null 2>&1
         end
     end
 
@@ -28,7 +31,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to sync $SBX_MCP_DIR/cli.json into ~/.config/opencode/cli.json (and kv.json fallback) inside a sandbox
+    # Helper to sync $SBX_MCP_DIR/cli.json (and kv.json fallback) into a sandbox
     function __sbx_sync_cli_config --argument-names target
         if test -z "$target"
             return 0
@@ -259,6 +262,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             __create_and_run_sbx $argv[2..-1]
 
         case resume
+            __check_sbx; or return 1
             set -l target "$argv[2]"
             set -l env_flags (__sbx_run_env_flags)
             if test -z "$target"
@@ -450,3 +454,4 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             __run_smart $argv
     end
 end
+

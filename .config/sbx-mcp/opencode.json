@@ -1,5 +1,16 @@
 {
 	"$schema": "https://opencode.ai/config.json",
+	"permission": {
+		"bash": {
+			"git show": "allow",
+			"git show *": "allow",
+			"git log": "allow",
+			"git log *": "allow",
+			"git remote": "allow",
+			"git remote *": "allow",
+			"git status": "allow"
+		}
+	},
 	"mcp": {
 		"mcp-gateway": {
 			"enabled": true
