@@ -1,0 +1,13 @@
+{
+	"mode": "playlists",
+	"limit": 8192,
+	"profile": "~/foobar2000/profile",
+	"source_root": "~/Music/0Main",
+	"master_playlist": "Library Sorted",
+	"exclude_playlist": "Nano Excluded",
+	"playlists": [
+		"Top Rated",
+		"Relax",
+		"R Top Rated"
+	]
+}
