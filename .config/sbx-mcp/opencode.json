@@ -21,20 +21,25 @@
 		"*repo*resolve_comment*": "deny"
 	},
 	"mcp": {
-		"Confluence": {
-			"enabled": true
-		},
-		"ITDoc": {
-			"enabled": true
-		},
-		"Jira": {
-			"enabled": true
-		},
-		"Onyx": {
-			"enabled": true
-		},
-		"Principles": {
-			"enabled": true
+		"servers": {
+			"Confluence": {
+				"disabled": false
+			},
+			"ITDoc": {
+				"disabled": false
+			},
+			"Jira": {
+				"disabled": false
+			},
+			"Onyx": {
+				"disabled": false
+			},
+			"Principles": {
+				"disabled": false
+			},
+			"gitlab": {
+				"disabled": true
+			}
 		}
 	},
 	"plugin": ["@dietrichgebert/ponytail"]

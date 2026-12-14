@@ -35,6 +35,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     end
 
     # Helper to resolve and initialize per-workspace host XDG persistence directory
+    # Prints the base XDG directory path on stdout
     function __sbx_xdg_base --argument-names primary_ws
         if test -z "$primary_ws"
             set primary_ws (pwd -P)
@@ -44,7 +45,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         set -l slug (string replace -r '^/' '' -- "$primary_ws" | string replace -ra '[^A-Za-z0-9._-]+' '-')
         if test -z "$slug"
-            set slug default
+            set slug "default"
         end
 
         set -l base (__sbx_state_dir)"/$slug"
@@ -58,6 +59,31 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         if test -f "$global_cfg"; and type -q jq
             jq -c . "$global_cfg" 2>/dev/null
         end
+    end
+
+    # Helper to merge /etc/opencode/devex-config.jsonc with $SBX_MCP_DIR/opencode.json into ~/.config/opencode/opencode.json
+    function __sbx_sync_opencode_config --argument-names target
+        set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
+        if test -z "$target"; or not test -f "$global_cfg"; or not type -q jq
+            return 0
+        end
+
+        set -l compacted (jq -c . "$global_cfg" 2>/dev/null)
+        if test -z "$compacted"
+            return 0
+        end
+
+        sbx exec "$target" sh -c '
+            mkdir -p ~/.config/opencode
+            if [ -f /etc/opencode/devex-config.jsonc ] && command -v jq >/dev/null 2>&1; then
+                base_json=$(sed -E "s,^[[:space:]]*//.*$,,g; s,([[:space:]])//.*$,\1,g" /etc/opencode/devex-config.jsonc | tr "\n" " " | sed -E "s/,[[:space:]]*([}\]])/\1/g")
+                printf "%s\n%s\n" "$base_json" "$1" | jq -s ".[0] * .[1]" > ~/.config/opencode/opencode.json.tmp 2>/dev/null \
+                    && mv ~/.config/opencode/opencode.json.tmp ~/.config/opencode/opencode.json \
+                    || printf "%s\n" "$1" > ~/.config/opencode/opencode.json
+            else
+                printf "%s\n" "$1" > ~/.config/opencode/opencode.json
+            fi
+        ' _ "$compacted" </dev/null >/dev/null 2>&1
     end
 
     # Helper to sync $SBX_MCP_DIR/cli.json (and kv.json fallback) into XDG_STATE_HOME and ~/.config/opencode
@@ -77,7 +103,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
         mkdir -p "$xdg_base/state/opencode"
         if test -n "$theme_name"; and not test -f "$xdg_base/state/opencode/kv.json"
-            printf '{"theme":"%s"}\n' "$theme_name" >"$xdg_base/state/opencode/kv.json"
+            printf '{"theme":"%s"}\n' "$theme_name" > "$xdg_base/state/opencode/kv.json"
         end
 
         # Sync cli.json into ~/.config/opencode inside the sandbox if target is provided
@@ -89,14 +115,20 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to save extra workspace specs on the host under $SBX_MCP_DIR/.sbx/<slug>/workspaces
+    # Helper to sync both opencode.json (merged with kit base) and cli.json into a running sandbox
+    function __sbx_sync_all_configs --argument-names target primary_ws
+        __sbx_sync_cli_config "$target" "$primary_ws"
+        __sbx_sync_opencode_config "$target"
+    end
+
+    # Helper to save extra workspace specs on the host under $OCX_STATE_DIR/<slug>/workspaces
     function __sbx_save_workspaces --argument-names primary_ws
         set -l specs $argv[2..-1]
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
         if test (count $specs) -eq 0
             rm -f "$xdg_base/workspaces"
         else
-            printf '%s\n' $specs >"$xdg_base/workspaces"
+            printf '%s\n' $specs > "$xdg_base/workspaces"
         end
     end
 
@@ -104,14 +136,15 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     function __sbx_load_workspaces --argument-names primary_ws
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
         if test -f "$xdg_base/workspaces"
-            string match -rv '^\s*$' <"$xdg_base/workspaces"
+            string match -rv '^\s*$' < "$xdg_base/workspaces"
         end
     end
 
-    # Helper to collect extra sbx run flags (OPENCODE_CONFIG_CONTENT, XDG_*_HOME, COLORTERM/TERM)
+    # Helper to collect extra sbx run flags (OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, XDG_*_HOME, COLORTERM/TERM)
     function __sbx_run_env_flags --argument-names primary_ws
         set -l cfg_json (__sbx_opencode_config_content)
         if test -n "$cfg_json"
+            echo "--env=OPENCODE_CONFIG=/home/agent/.config/opencode/opencode.json"
             echo "--env=OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
 
@@ -133,6 +166,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         echo env
         set -l cfg_json (__sbx_opencode_config_content)
         if test -n "$cfg_json"
+            echo "OPENCODE_CONFIG=/home/agent/.config/opencode/opencode.json"
             echo "OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
 
@@ -358,7 +392,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             set -l env_flags (__sbx_run_env_flags "$primary_ws")
             sbx run --detach $env_flags --name $target >/dev/null 2>&1
         end
-        __sbx_sync_cli_config "$target" "$primary_ws"
+        __sbx_sync_all_configs "$target" "$primary_ws"
         printf "%s\t%s\n" "$target" "$primary_ws"
     end
 
@@ -399,7 +433,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to create a brand-new sandbox detached with XDG host mount, sync cli.json, and attach TUI
+    # Helper to create a brand-new sandbox detached with XDG host mount, sync configs, and attach TUI
     function __create_and_run_sbx
         set -l parsed (__parse_ws_and_oc_args $argv); or return 1
         set -l extra_specs
@@ -437,7 +471,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         if test -n "$new_sbx"
             __sbx_save_workspaces "$primary_ws" $filtered_specs
-            __sbx_sync_cli_config "$new_sbx" "$primary_ws"
+            __sbx_sync_all_configs "$new_sbx" "$primary_ws"
             if test (count $oc_args) -gt 0
                 sbx run --name $new_sbx $env_flags -- $oc_args
             else
@@ -495,7 +529,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         set -l recreated (__find_parent_sbx)
         if test -n "$recreated"
             __sbx_save_workspaces "$primary_ws" $final_specs
-            __sbx_sync_cli_config "$recreated" "$primary_ws"
+            __sbx_sync_all_configs "$recreated" "$primary_ws"
             echo "Ready: $recreated (extra mounts: "(string join ", " -- $final_specs)")" >&2
             if test (count $oc_args) -gt 0
                 sbx run --name "$recreated" $env_flags -- $oc_args
@@ -532,7 +566,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 __recreate_with_workspaces "$parent_sbx" "$primary_ws" $parsed
             else
                 echo "Resuming existing sandbox: $parent_sbx" >&2
-                __sbx_sync_cli_config "$parent_sbx" "$primary_ws"
+                __sbx_sync_all_configs "$parent_sbx" "$primary_ws"
                 set -l env_flags (__sbx_run_env_flags "$primary_ws")
                 if test (count $oc_args) -gt 0
                     sbx run --name "$parent_sbx" $env_flags -- $oc_args
@@ -548,6 +582,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     switch "$argv[1]"
         case -h --help help
             set -l mcp_dir (__sbx_mcp_dir)
+            set -l state_dir (__sbx_state_dir)
             echo "ocx — Smart launcher and manager for sbx OpenCode sandboxes"
             echo ""
             echo "OpenCode (runs inside current/parent sandbox, or creates one):"
@@ -573,10 +608,11 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "Environment & Configuration:"
             echo "  SBX_OPENCODE_KIT             Required env var passed to 'sbx run'"
             echo "  SBX_MCP_DIR                  Config directory (current: $mcp_dir)"
-            echo "  $mcp_dir/opencode.json       Global OpenCode config injected into sandboxes"
+            echo "  OCX_STATE_DIR                Host XDG persistence root (current: $state_dir)"
+            echo "  $mcp_dir/opencode.json       Global OpenCode config merged & injected into sandboxes"
             echo "  $mcp_dir/cli.json            Global OpenCode CLI/TUI config synced into sandboxes"
             echo "  $mcp_dir/servers.json        Declarative MCP server definitions"
-            echo "  $mcp_dir/.sbx/<workspace>/   Host-mounted XDG cache, data, and state persistence"
+            echo "  $state_dir/<workspace>/      Host-mounted XDG cache, data, and state persistence"
 
         case --
             __check_sbx; or return 1
@@ -617,7 +653,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             end
             set -l primary_ws (__get_sbx_workspace "$target")
             set -l env_flags (__sbx_run_env_flags "$primary_ws")
-            __sbx_sync_cli_config "$target" "$primary_ws"
+            __sbx_sync_all_configs "$target" "$primary_ws"
             if test (count $argv) -gt 2
                 sbx run --name $target $env_flags -- $argv[3..-1]
             else
@@ -760,7 +796,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 set -l env_flags (__sbx_run_env_flags "$primary_ws")
                 sbx run --detach $env_flags --name $target >/dev/null 2>&1
             end
-            __sbx_sync_cli_config "$target" "$primary_ws"
+            __sbx_sync_all_configs "$target" "$primary_ws"
             set -l env_prefix (__sbx_exec_env_prefix "$primary_ws")
             sbx exec -it $target $env_prefix sh
 
