@@ -41,6 +41,5 @@
 				"disabled": true
 			}
 		}
-	},
-	"plugin": ["@dietrichgebert/ponytail"]
+	}
 }

@@ -53,14 +53,6 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         echo "$base"
     end
 
-    # Helper to read compacted global OpenCode config JSON from $SBX_MCP_DIR/opencode.json
-    function __sbx_opencode_config_content
-        set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
-        if test -f "$global_cfg"; and type -q jq
-            jq -c . "$global_cfg" 2>/dev/null
-        end
-    end
-
     # Helper to merge /etc/opencode/devex-config.jsonc with $SBX_MCP_DIR/opencode.json into ~/.config/opencode/opencode.json
     function __sbx_sync_opencode_config --argument-names target
         set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
@@ -115,10 +107,36 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to sync both opencode.json (merged with kit base) and cli.json into a running sandbox
+    # Helper to sync global AGENTS.md, commands/, and skills/ from $SBX_MCP_DIR into ~/.config/opencode/
+    function __sbx_sync_markdown_assets --argument-names target
+        if test -z "$target"
+            return 0
+        end
+
+        set -l mcp_dir (__sbx_mcp_dir)
+        set -l items
+        for entry in AGENTS.md commands skills
+            if test -e "$mcp_dir/$entry"
+                set -a items "$entry"
+            end
+        end
+
+        if test (count $items) -eq 0
+            return 0
+        end
+
+        tar -cf - -C "$mcp_dir" $items 2>/dev/null | sbx exec -i "$target" sh -c '
+            mkdir -p ~/.config/opencode
+            rm -rf ~/.config/opencode/commands
+            tar -xf - -C ~/.config/opencode
+        ' </dev/null >/dev/null 2>&1
+    end
+
+    # Helper to sync opencode.json (merged with kit base), cli.json, and Markdown assets into a running sandbox
     function __sbx_sync_all_configs --argument-names target primary_ws
         __sbx_sync_cli_config "$target" "$primary_ws"
         __sbx_sync_opencode_config "$target"
+        __sbx_sync_markdown_assets "$target"
     end
 
     # Helper to save extra workspace specs on the host under $OCX_STATE_DIR/<slug>/workspaces
@@ -140,12 +158,11 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to collect extra sbx run flags (OPENCODE_CONFIG, OPENCODE_CONFIG_CONTENT, XDG_*_HOME, COLORTERM/TERM)
+    # Helper to collect extra sbx run flags (OPENCODE_CONFIG, XDG_*_HOME, COLORTERM/TERM)
     function __sbx_run_env_flags --argument-names primary_ws
-        set -l cfg_json (__sbx_opencode_config_content)
-        if test -n "$cfg_json"
+        set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
+        if test -f "$global_cfg"
             echo "--env=OPENCODE_CONFIG=/home/agent/.config/opencode/opencode.json"
-            echo "--env=OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
 
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
@@ -164,10 +181,9 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     # Helper to prefix commands inside sbx exec with host env vars
     function __sbx_exec_env_prefix --argument-names primary_ws
         echo env
-        set -l cfg_json (__sbx_opencode_config_content)
-        if test -n "$cfg_json"
+        set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
+        if test -f "$global_cfg"
             echo "OPENCODE_CONFIG=/home/agent/.config/opencode/opencode.json"
-            echo "OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
 
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
@@ -612,6 +628,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "  $mcp_dir/opencode.json       Global OpenCode config merged & injected into sandboxes"
             echo "  $mcp_dir/cli.json            Global OpenCode CLI/TUI config synced into sandboxes"
             echo "  $mcp_dir/servers.json        Declarative MCP server definitions"
+            echo "  $mcp_dir/{AGENTS.md,commands/} Optional global instructions & slash commands synced"
             echo "  $state_dir/<workspace>/      Host-mounted XDG cache, data, and state persistence"
 
         case --
