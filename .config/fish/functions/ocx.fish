@@ -23,6 +23,35 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
+    # Helper to resolve the host runtime state directory (defaults to ~/.local/state/ocx)
+    function __sbx_state_dir
+        if set -q OCX_STATE_DIR; and test -n "$OCX_STATE_DIR"
+            string replace -r '/+$' '' -- "$OCX_STATE_DIR"
+        else if set -q XDG_STATE_HOME; and test -n "$XDG_STATE_HOME"
+            string replace -r '/+$' '' -- "$XDG_STATE_HOME/ocx"
+        else
+            echo "$HOME/.local/state/ocx"
+        end
+    end
+
+    # Helper to resolve and initialize per-workspace host XDG persistence directory
+    function __sbx_xdg_base --argument-names primary_ws
+        if test -z "$primary_ws"
+            set primary_ws (pwd -P)
+        else if test -d "$primary_ws"
+            set primary_ws (fish -c 'builtin cd -- "$argv[1]" && pwd -P' -- "$primary_ws")
+        end
+
+        set -l slug (string replace -r '^/' '' -- "$primary_ws" | string replace -ra '[^A-Za-z0-9._-]+' '-')
+        if test -z "$slug"
+            set slug default
+        end
+
+        set -l base (__sbx_state_dir)"/$slug"
+        mkdir -p "$base/cache" "$base/data" "$base/state" 2>/dev/null
+        echo "$base"
+    end
+
     # Helper to read compacted global OpenCode config JSON from $SBX_MCP_DIR/opencode.json
     function __sbx_opencode_config_content
         set -l global_cfg (__sbx_mcp_dir)"/opencode.json"
@@ -31,78 +60,88 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to sync $SBX_MCP_DIR/cli.json (and kv.json fallback) into a sandbox
-    function __sbx_sync_cli_config --argument-names target
-        if test -z "$target"
-            return 0
-        end
+    # Helper to sync $SBX_MCP_DIR/cli.json (and kv.json fallback) into XDG_STATE_HOME and ~/.config/opencode
+    function __sbx_sync_cli_config --argument-names target primary_ws
         set -l cli_cfg (__sbx_mcp_dir)"/cli.json"
-        if test -f "$cli_cfg"; and type -q jq
-            set -l compacted (jq -c . "$cli_cfg" 2>/dev/null)
-            set -l theme_name (jq -r '.theme.name // .theme // empty' "$cli_cfg" 2>/dev/null)
-            if test -n "$compacted"
-                sbx exec "$target" sh -c '
-                    mkdir -p ~/.config/opencode ~/.local/state/opencode
-                    printf "%s\n" "$1" > ~/.config/opencode/cli.json
-                    if [ -n "$2" ] && [ ! -f ~/.local/state/opencode/kv.json ]; then
-                        printf "{\"theme\":\"%s\"}\n" "$2" > ~/.local/state/opencode/kv.json
-                    fi
-                ' _ "$compacted" "$theme_name" </dev/null >/dev/null 2>&1
-            end
+        if not test -f "$cli_cfg"; or not type -q jq
+            return 0
+        end
+
+        set -l compacted (jq -c . "$cli_cfg" 2>/dev/null)
+        set -l theme_name (jq -r '.theme.name // .theme // empty' "$cli_cfg" 2>/dev/null)
+        if test -z "$compacted"
+            return 0
+        end
+
+        # Seed kv.json directly on the host XDG_STATE_HOME directory
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        mkdir -p "$xdg_base/state/opencode"
+        if test -n "$theme_name"; and not test -f "$xdg_base/state/opencode/kv.json"
+            printf '{"theme":"%s"}\n' "$theme_name" >"$xdg_base/state/opencode/kv.json"
+        end
+
+        # Sync cli.json into ~/.config/opencode inside the sandbox if target is provided
+        if test -n "$target"
+            sbx exec "$target" sh -c '
+                mkdir -p ~/.config/opencode
+                printf "%s\n" "$1" > ~/.config/opencode/cli.json
+            ' _ "$compacted" </dev/null >/dev/null 2>&1
         end
     end
 
-    # Helper to save extra workspace specs inside the sandbox for future expansions
-    function __sbx_save_workspaces --argument-names target
+    # Helper to save extra workspace specs on the host under $SBX_MCP_DIR/.sbx/<slug>/workspaces
+    function __sbx_save_workspaces --argument-names primary_ws
         set -l specs $argv[2..-1]
-        if test -z "$target" -o (count $specs) -eq 0
-            return 0
-        end
-        set -l payload (string join \n -- $specs)
-        sbx exec "$target" sh -c '
-            mkdir -p ~/.local/share/opencode
-            printf "%s\n" "$1" > ~/.local/share/opencode/ocx-workspaces
-        ' _ "$payload" </dev/null >/dev/null 2>&1
-    end
-
-    # Helper to read previously saved extra workspace specs from a running sandbox
-    function __sbx_load_workspaces --argument-names target
-        if test -z "$target"
-            return 0
-        end
-        sbx exec "$target" sh -c '
-            if [ -f ~/.local/share/opencode/ocx-workspaces ]; then
-                cat ~/.local/share/opencode/ocx-workspaces
-            fi
-        ' </dev/null 2>/dev/null | string match -rv '^\s*$'
-    end
-
-    # Helper to backup OpenCode chats & state from a running sandbox to a host tarball
-    function __sbx_backup_chats --argument-names target archive_path
-        sbx exec "$target" sh -c '
-            cd "$HOME" || exit 1
-            paths=""
-            [ -d .local/share/opencode ] && paths="$paths .local/share/opencode"
-            [ -d .local/state/opencode ] && paths="$paths .local/state/opencode"
-            if [ -n "$paths" ]; then
-                tar -cf - $paths 2>/dev/null
-            fi
-        ' </dev/null >"$archive_path" 2>/dev/null
-    end
-
-    # Helper to restore OpenCode chats & state from a host tarball into a running sandbox
-    function __sbx_restore_chats --argument-names target archive_path
-        if test -s "$archive_path"
-            sbx exec -i "$target" sh -c 'cd "$HOME" && tar -xf - 2>/dev/null' <"$archive_path" >/dev/null 2>&1
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        if test (count $specs) -eq 0
+            rm -f "$xdg_base/workspaces"
+        else
+            printf '%s\n' $specs >"$xdg_base/workspaces"
         end
     end
 
-    # Helper to collect extra sbx run flags
-    function __sbx_run_env_flags
+    # Helper to read previously saved extra workspace specs for a primary workspace
+    function __sbx_load_workspaces --argument-names primary_ws
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        if test -f "$xdg_base/workspaces"
+            string match -rv '^\s*$' <"$xdg_base/workspaces"
+        end
+    end
+
+    # Helper to collect extra sbx run flags (OPENCODE_CONFIG_CONTENT, XDG_*_HOME, COLORTERM/TERM)
+    function __sbx_run_env_flags --argument-names primary_ws
         set -l cfg_json (__sbx_opencode_config_content)
         if test -n "$cfg_json"
             echo "--env=OPENCODE_CONFIG_CONTENT=$cfg_json"
         end
+
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        echo "--env=XDG_CACHE_HOME=$xdg_base/cache"
+        echo "--env=XDG_DATA_HOME=$xdg_base/data"
+        echo "--env=XDG_STATE_HOME=$xdg_base/state"
+
+        if test -n "$COLORTERM"
+            echo "--env=COLORTERM=$COLORTERM"
+        else
+            echo "--env=COLORTERM=truecolor"
+        end
+        echo "--env=TERM=xterm-256color"
+    end
+
+    # Helper to prefix commands inside sbx exec with host env vars
+    function __sbx_exec_env_prefix --argument-names primary_ws
+        echo env
+        set -l cfg_json (__sbx_opencode_config_content)
+        if test -n "$cfg_json"
+            echo "OPENCODE_CONFIG_CONTENT=$cfg_json"
+        end
+
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        echo "XDG_CACHE_HOME=$xdg_base/cache"
+        echo "XDG_DATA_HOME=$xdg_base/data"
+        echo "XDG_STATE_HOME=$xdg_base/state"
+        echo "COLORTERM=truecolor"
+        echo "TERM=xterm-256color"
     end
 
     # Helper to normalize PATH[:TARGET][:ro] specs for 'sbx run' positional workspace arguments
@@ -179,15 +218,6 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to prefix commands inside sbx exec with host env vars
-    function __sbx_exec_env_prefix
-        set -l cfg_json (__sbx_opencode_config_content)
-        if test -n "$cfg_json"
-            echo env
-            echo "OPENCODE_CONFIG_CONTENT=$cfg_json"
-        end
-    end
-
     # Helper to find an existing sandbox matching $PWD or any parent directory (returns "name\tworkspace")
     function __find_parent_sbx_info
         set -l cwd (pwd -P)
@@ -240,6 +270,35 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         echo (string split \t -- "$info")[1]
     end
 
+    # Helper to get primary workspace path for a named sandbox from 'sbx ls'
+    function __get_sbx_workspace --argument-names target
+        if test -z "$target"
+            return 1
+        end
+        set -l ws (sbx ls 2>/dev/null | awk -v name="$target" '
+            $1 == name {
+                ws = $(NF-1)
+                for (i = 2; i <= NF; i++) {
+                    if ($i ~ /^(~\/|\/)/) {
+                        ws = $i
+                        break
+                    }
+                }
+                sub(/,+$/, "", ws)
+                print ws
+            }
+        ')
+        if test -n "$ws"
+            set ws (string replace -r '^~' "$HOME" -- "$ws")
+            if test -d "$ws"
+                set ws (fish -c 'builtin cd -- "$argv[1]" && pwd -P' -- "$ws")
+            end
+            echo "$ws"
+            return 0
+        end
+        return 1
+    end
+
     # Helper to pick a sandbox (uses fzf if available, otherwise numbered menu)
     function __pick_sbx
         set -l rows (sbx ls | awk '$1 != "" && $1 != "SANDBOX" {printf "%s\t(%s)  %s\n", $1, $4, $(NF-1)}')
@@ -278,20 +337,29 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     end
 
     # Helper to resolve target sandbox for current/parent dir (or pick one) and ensure it is running
-    function __ensure_running_sbx
-        set -l target (__find_parent_sbx)
-        if test -z "$target"
+    # Prints "target\tprimary_ws"
+    function __ensure_running_sbx_info
+        set -l info (__find_parent_sbx_info)
+        set -l target ""
+        set -l primary_ws ""
+
+        if test -n "$info"
+            set -l parts (string split \t -- "$info")
+            set target "$parts[1]"
+            set primary_ws "$parts[2]"
+        else
             set target (__pick_sbx); or return $status
+            set primary_ws (__get_sbx_workspace "$target")
         end
 
         set -l state (sbx ls 2>/dev/null | awk -v name="$target" '$1 == name {print $4}')
         if test "$state" != running
             echo "Starting sandbox: $target..." >&2
-            set -l env_flags (__sbx_run_env_flags)
+            set -l env_flags (__sbx_run_env_flags "$primary_ws")
             sbx run --detach $env_flags --name $target >/dev/null 2>&1
         end
-        __sbx_sync_cli_config "$target"
-        echo $target
+        __sbx_sync_cli_config "$target" "$primary_ws"
+        printf "%s\t%s\n" "$target" "$primary_ws"
     end
 
     # Helper to parse -w / --workspace flags using switch (avoids POSIX test flag collisions)
@@ -331,7 +399,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to create a brand-new sandbox detached, sync cli.json, and attach TUI
+    # Helper to create a brand-new sandbox detached with XDG host mount, sync cli.json, and attach TUI
     function __create_and_run_sbx
         set -l parsed (__parse_ws_and_oc_args $argv); or return 1
         set -l extra_specs
@@ -344,21 +412,32 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             end
         end
 
+        set -l primary_ws (pwd -P)
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
         set extra_specs (__merge_ws_specs $extra_specs)
-        set -l ws_positional
-        if test (count $extra_specs) -gt 0
-            set ws_positional (pwd -P) $extra_specs
+
+        # Exclude primary_ws and xdg_base if accidentally specified in extra_specs
+        set -l filtered_specs
+        for s in $extra_specs
+            set -l p (string replace -r '(:ro|:/.*)$' '' -- "$s")
+            if test "$p" != "$primary_ws" -a "$p" != "$xdg_base"
+                set -a filtered_specs "$s"
+            end
         end
 
-        set -l env_flags (__sbx_run_env_flags)
+        # Always mount primary_ws first, xdg_base for persistent sessions/cache, then extra repos
+        set -l ws_positional "$primary_ws" "$xdg_base" $filtered_specs
+
+        __sbx_sync_cli_config "" "$primary_ws"
+        set -l env_flags (__sbx_run_env_flags "$primary_ws")
         set -l mcp_flags (__sbx_static_mcp_flags)
 
         sbx run --detach $env_flags $mcp_flags "$SBX_OPENCODE_KIT" $ws_positional >/dev/null
         set -l new_sbx (__find_parent_sbx)
 
         if test -n "$new_sbx"
-            __sbx_save_workspaces "$new_sbx" $extra_specs
-            __sbx_sync_cli_config "$new_sbx"
+            __sbx_save_workspaces "$primary_ws" $filtered_specs
+            __sbx_sync_cli_config "$new_sbx" "$primary_ws"
             if test (count $oc_args) -gt 0
                 sbx run --name $new_sbx $env_flags -- $oc_args
             else
@@ -373,7 +452,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
     end
 
-    # Helper to recreate an existing sandbox with additional workspace mounts while migrating chats
+    # Helper to recreate an existing sandbox with additional workspace mounts (XDG persists sessions automatically)
     function __recreate_with_workspaces --argument-names target primary_ws
         set -l rest $argv[3..-1]
         set -l new_specs
@@ -386,46 +465,37 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             end
         end
 
-        set -l env_flags (__sbx_run_env_flags)
-        set -l state (sbx ls 2>/dev/null | awk -v name="$target" '$1 == name {print $4}')
-        if test "$state" != running
-            echo "Starting $target to read chats & workspace state..." >&2
-            sbx run --detach $env_flags --name "$target" >/dev/null 2>&1
-        end
-
-        set -l prev_specs (__sbx_load_workspaces "$target")
+        set -l xdg_base (__sbx_xdg_base "$primary_ws")
+        set -l prev_specs (__sbx_load_workspaces "$primary_ws")
         set -l merged_specs (__merge_ws_specs $prev_specs $new_specs)
 
-        # Exclude primary_ws from extra positional mounts
+        # Exclude primary_ws and xdg_base from extra user mounts
         set -l final_specs
         for s in $merged_specs
             set -l p (string replace -r '(:ro|:/.*)$' '' -- "$s")
-            if test "$p" != "$primary_ws"
+            if test "$p" != "$primary_ws" -a "$p" != "$xdg_base"
                 set -a final_specs "$s"
             end
         end
 
-        set -l backup_tar (mktemp /tmp/ocx-chat-backup.XXXXXX.tar)
-        echo "Migrating OpenCode chats & adding workspace mounts to '$target'..." >&2
-        __sbx_backup_chats "$target" "$backup_tar"
-
+        echo "Recreating '$target' with updated workspace mounts (sessions preserved on host)..." >&2
         sbx stop "$target" >/dev/null 2>&1
         sbx rm --force "$target" >/dev/null 2>&1
 
+        __sbx_sync_cli_config "" "$primary_ws"
+        set -l env_flags (__sbx_run_env_flags "$primary_ws")
         set -l mcp_flags (__sbx_static_mcp_flags)
+        set -l ws_positional "$primary_ws" "$xdg_base" $final_specs
 
-        # Recreate from primary_ws with positional workspace paths after $SBX_OPENCODE_KIT
-        if not fish -c 'builtin cd -- "$argv[1]" && sbx run --detach $argv[2..-1] >/dev/null' -- "$primary_ws" $env_flags $mcp_flags "$SBX_OPENCODE_KIT" "$primary_ws" $final_specs
-            echo "Error: Failed to recreate sandbox. Chat backup preserved at: $backup_tar" >&2
+        if not fish -c 'builtin cd -- "$argv[1]" && sbx run --detach $argv[2..-1] >/dev/null' -- "$primary_ws" $env_flags $mcp_flags "$SBX_OPENCODE_KIT" $ws_positional
+            echo "Error: Failed to recreate sandbox '$target'." >&2
             return 1
         end
 
         set -l recreated (__find_parent_sbx)
         if test -n "$recreated"
-            __sbx_restore_chats "$recreated" "$backup_tar"
-            rm -f "$backup_tar"
-            __sbx_save_workspaces "$recreated" $final_specs
-            __sbx_sync_cli_config "$recreated"
+            __sbx_save_workspaces "$primary_ws" $final_specs
+            __sbx_sync_cli_config "$recreated" "$primary_ws"
             echo "Ready: $recreated (extra mounts: "(string join ", " -- $final_specs)")" >&2
             if test (count $oc_args) -gt 0
                 sbx run --name "$recreated" $env_flags -- $oc_args
@@ -433,7 +503,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 sbx run --name "$recreated" $env_flags
             end
         else
-            echo "Error: Could not find recreated sandbox. Chat backup preserved at: $backup_tar" >&2
+            echo "Error: Could not find recreated sandbox." >&2
             return 1
         end
     end
@@ -452,7 +522,6 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         end
 
         set -l parent_info (__find_parent_sbx_info)
-        set -l env_flags (__sbx_run_env_flags)
 
         if test -n "$parent_info"
             set -l parts (string split \t -- "$parent_info")
@@ -463,7 +532,8 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 __recreate_with_workspaces "$parent_sbx" "$primary_ws" $parsed
             else
                 echo "Resuming existing sandbox: $parent_sbx" >&2
-                __sbx_sync_cli_config "$parent_sbx"
+                __sbx_sync_cli_config "$parent_sbx" "$primary_ws"
+                set -l env_flags (__sbx_run_env_flags "$primary_ws")
                 if test (count $oc_args) -gt 0
                     sbx run --name "$parent_sbx" $env_flags -- $oc_args
                 else
@@ -482,7 +552,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo ""
             echo "OpenCode (runs inside current/parent sandbox, or creates one):"
             echo "  ocx                          Launch OpenCode TUI"
-            echo "  ocx -w <dir[:ro]> [-c]       Mount extra dir(s) (migrates chats if sandbox exists)"
+            echo "  ocx -w <dir[:ro]> [-c]       Mount extra dir(s) (sessions persist via host XDG dirs)"
             echo "  ocx --prompt \"<prompt>\"      Launch OpenCode TUI with an initial prompt"
             echo "  ocx [opencode-args...]       Pass flags/subcommands directly to opencode (e.g. -c, models)"
             echo "  ocx run <prompt | flags...>  Run a one-off headless prompt without launching TUI"
@@ -490,7 +560,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo ""
             echo "Sandbox & MCP Management (sbx lifecycle):"
             echo "  ocx add-dir <dir[:ro]>...    Add directory mount(s) to current sandbox (preserves chats)"
-            echo "  ocx new [-w <dir[:ro]>...]   Force creating a clean sandbox (no chat migration)"
+            echo "  ocx new [-w <dir[:ro]>...]   Force creating a fresh sandbox (keeps host XDG history)"
             echo "  ocx resume [name] [args...]  Resume an existing sandbox (picker if omitted)"
             echo "  ocx shell [name]             Open an interactive shell inside a sandbox"
             echo "  ocx exec <cmd...>            Run a raw CLI command inside the sandbox"
@@ -506,6 +576,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             echo "  $mcp_dir/opencode.json       Global OpenCode config injected into sandboxes"
             echo "  $mcp_dir/cli.json            Global OpenCode CLI/TUI config synced into sandboxes"
             echo "  $mcp_dir/servers.json        Declarative MCP server definitions"
+            echo "  $mcp_dir/.sbx/<workspace>/   Host-mounted XDG cache, data, and state persistence"
 
         case --
             __check_sbx; or return 1
@@ -541,11 +612,12 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         case resume
             __check_sbx; or return 1
             set -l target "$argv[2]"
-            set -l env_flags (__sbx_run_env_flags)
             if test -z "$target"
                 set target (__pick_sbx); or return $status
             end
-            __sbx_sync_cli_config "$target"
+            set -l primary_ws (__get_sbx_workspace "$target")
+            set -l env_flags (__sbx_run_env_flags "$primary_ws")
+            __sbx_sync_cli_config "$target" "$primary_ws"
             if test (count $argv) -gt 2
                 sbx run --name $target $env_flags -- $argv[3..-1]
             else
@@ -558,9 +630,10 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 echo "Usage: ocx run <prompt...>" >&2
                 return 1
             end
-            set -l target (__ensure_running_sbx); or return $status
-            set -l env_prefix (__sbx_exec_env_prefix)
-            sbx exec -it $target $env_prefix opencode run $argv[2..-1]
+            set -l info (__ensure_running_sbx_info); or return $status
+            set -l parts (string split \t -- "$info")
+            set -l env_prefix (__sbx_exec_env_prefix "$parts[2]")
+            sbx exec -it $parts[1] $env_prefix opencode run $argv[2..-1]
 
         case exec
             __check_sbx; or return 1
@@ -568,9 +641,10 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
                 echo "Usage: ocx exec <command...>" >&2
                 return 1
             end
-            set -l target (__ensure_running_sbx); or return $status
-            set -l env_prefix (__sbx_exec_env_prefix)
-            sbx exec -it $target $env_prefix $argv[2..-1]
+            set -l info (__ensure_running_sbx_info); or return $status
+            set -l parts (string split \t -- "$info")
+            set -l env_prefix (__sbx_exec_env_prefix "$parts[2]")
+            sbx exec -it $parts[1] $env_prefix $argv[2..-1]
 
         case mcp-sync
             if not type -q sbx; or not sbx ls >/dev/null 2>&1
@@ -679,14 +753,15 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             if test -z "$target"
                 set target (__pick_sbx); or return $status
             end
+            set -l primary_ws (__get_sbx_workspace "$target")
             set -l state (sbx ls 2>/dev/null | awk -v name="$target" '$1 == name {print $4}')
             if test "$state" != running
                 echo "Starting sandbox: $target..." >&2
-                set -l env_flags (__sbx_run_env_flags)
+                set -l env_flags (__sbx_run_env_flags "$primary_ws")
                 sbx run --detach $env_flags --name $target >/dev/null 2>&1
             end
-            __sbx_sync_cli_config "$target"
-            set -l env_prefix (__sbx_exec_env_prefix)
+            __sbx_sync_cli_config "$target" "$primary_ws"
+            set -l env_prefix (__sbx_exec_env_prefix "$primary_ws")
             sbx exec -it $target $env_prefix sh
 
         case stop
