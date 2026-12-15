@@ -45,7 +45,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
 
         set -l slug (string replace -r '^/' '' -- "$primary_ws" | string replace -ra '[^A-Za-z0-9._-]+' '-')
         if test -z "$slug"
-            set slug "default"
+            set slug default
         end
 
         set -l base (__sbx_state_dir)"/$slug"
@@ -65,17 +65,24 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             return 0
         end
 
+        # Auto-inject mcp-gateway whenever servers.json has at least one enabled MCP
+        set -l desired (__sbx_desired_mcps)
+        set -l gateway_overlay '{}'
+        if test (count $desired) -gt 0
+            set gateway_overlay '{"mcp":{"servers":{"mcp-gateway":{"type":"remote","url":"http://mcp-gateway.docker.internal/mcp","oauth":false}}}}'
+        end
+
         sbx exec "$target" sh -c '
             mkdir -p ~/.config/opencode
             if [ -f /etc/opencode/devex-config.jsonc ] && command -v jq >/dev/null 2>&1; then
                 base_json=$(sed -E "s,^[[:space:]]*//.*$,,g; s,([[:space:]])//.*$,\1,g" /etc/opencode/devex-config.jsonc | tr "\n" " " | sed -E "s/,[[:space:]]*([}\]])/\1/g")
-                printf "%s\n%s\n" "$base_json" "$1" | jq -s ".[0] * .[1]" > ~/.config/opencode/opencode.json.tmp 2>/dev/null \
+                printf "%s\n%s\n%s\n" "$base_json" "$2" "$1" | jq -s ".[0] * .[1] * .[2]" > ~/.config/opencode/opencode.json.tmp 2>/dev/null \
                     && mv ~/.config/opencode/opencode.json.tmp ~/.config/opencode/opencode.json \
-                    || printf "%s\n" "$1" > ~/.config/opencode/opencode.json
+                    || printf "%s\n%s\n" "$2" "$1" | jq -s ".[0] * .[1]" > ~/.config/opencode/opencode.json
             else
-                printf "%s\n" "$1" > ~/.config/opencode/opencode.json
+                printf "%s\n%s\n" "$2" "$1" | jq -s ".[0] * .[1]" > ~/.config/opencode/opencode.json
             fi
-        ' _ "$compacted" </dev/null >/dev/null 2>&1
+        ' _ "$compacted" "$gateway_overlay" </dev/null >/dev/null 2>&1
     end
 
     # Helper to sync $SBX_MCP_DIR/cli.json (and kv.json fallback) into XDG_STATE_HOME and ~/.config/opencode
@@ -95,7 +102,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
         mkdir -p "$xdg_base/state/opencode"
         if test -n "$theme_name"; and not test -f "$xdg_base/state/opencode/kv.json"
-            printf '{"theme":"%s"}\n' "$theme_name" > "$xdg_base/state/opencode/kv.json"
+            printf '{"theme":"%s"}\n' "$theme_name" >"$xdg_base/state/opencode/kv.json"
         end
 
         # Sync cli.json into ~/.config/opencode inside the sandbox if target is provided
@@ -146,7 +153,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
         if test (count $specs) -eq 0
             rm -f "$xdg_base/workspaces"
         else
-            printf '%s\n' $specs > "$xdg_base/workspaces"
+            printf '%s\n' $specs >"$xdg_base/workspaces"
         end
     end
 
@@ -154,7 +161,7 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
     function __sbx_load_workspaces --argument-names primary_ws
         set -l xdg_base (__sbx_xdg_base "$primary_ws")
         if test -f "$xdg_base/workspaces"
-            string match -rv '^\s*$' < "$xdg_base/workspaces"
+            string match -rv '^\s*$' <"$xdg_base/workspaces"
         end
     end
 
@@ -863,3 +870,4 @@ function ocx --description "Smart launcher and manager for sbx OpenCode sandboxe
             __run_smart $argv
     end
 end
+

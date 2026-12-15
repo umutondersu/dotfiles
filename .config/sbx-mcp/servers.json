@@ -13,7 +13,8 @@
 		"env": {
 			"JIRA_URL": "$JIRA_URL",
 			"JIRA_PERSONAL_TOKEN": "$JIRA_TOKEN"
-		}
+		},
+		"enabled": false
 	},
 	"postgres": {
 		"type": "docker",
